@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/banner.png" alt="AutoReporter — Offline-first LLM-driven PDF report generator" width="100%" />
+</p>
+
 # AutoReporter
 
 **Offline-first, LLM-driven publication-grade PDF report generator** built for data scientists working in closed-network or enterprise environments.
