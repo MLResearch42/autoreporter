@@ -1,0 +1,30 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+venv/
+
+# Secrets & local config
+.env
+.env.*
+!.env.example
+
+# Tests & tooling
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Generated sample outputs
+output/
+reports/
+*.pdf
+!tests/fixtures/**/*.pdf
+
+# OS
+.DS_Store

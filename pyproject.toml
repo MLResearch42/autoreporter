@@ -1,0 +1,77 @@
+[build-system]
+requires = ["hatchling>=1.24.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "autoreporter"
+version = "0.1.0"
+description = "Offline-first LLM-driven publication-grade PDF report generator powered by Typst, Python charting, and curated design themes."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [{ name = "AutoReporter Contributors" }]
+keywords = ["pdf", "reports", "typst", "llm", "data-science", "visualization"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+dependencies = [
+    "typst>=0.13.0,<1.0.0",
+    "openai>=1.40.0",
+    "anthropic>=0.34.0",
+    "pydantic>=2.5.0",
+    "pandas>=2.0.0",
+    "matplotlib>=3.8.0",
+    "seaborn>=0.13.0",
+    "Pillow>=10.0.0",
+    "httpx>=0.27.0",
+]
+
+[project.optional-dependencies]
+excel = ["openpyxl>=3.1.0"]
+parquet = ["pyarrow>=14.0.0"]
+all-formats = ["openpyxl>=3.1.0", "pyarrow>=14.0.0"]
+dev = [
+    "pytest>=8.0.0",
+    "ruff>=0.6.0",
+    "build>=1.2.0",
+    "twine>=5.0.0",
+    "python-dotenv>=1.0.0",
+]
+
+[project.scripts]
+autoreporter = "autoreporter.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/autoreporter"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "/src",
+    "/tests",
+    "/examples",
+    "/README.md",
+    "/LICENSE",
+    "/pyproject.toml",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "live: tests that call a real LLM API endpoint (requires API key)",
+]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
