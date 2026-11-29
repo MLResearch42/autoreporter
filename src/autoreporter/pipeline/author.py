@@ -26,6 +26,12 @@ def _stage_logo_if_present(branding: BrandingConfig, workdir: Path) -> str | Non
     return dest.name
 
 
+_TRUNCATION_WARNING = (
+    "The LLM response for report.typ was cut off at max_tokens; the document may be incomplete. "
+    "Increase LLMConfig.max_tokens (or reduce max_pages) for longer reports."
+)
+
+
 def compile_with_self_healing(
     *,
     typst_code: str,
@@ -37,10 +43,12 @@ def compile_with_self_healing(
     workdir: Path,
     max_retries: int = 4,
     render_pngs: bool = True,
+    warnings: list[str] | None = None,
 ) -> tuple[str, CompileResult]:
     """Compile `typst_code`; if Typst fails, feed compiler diagnostics back to the LLM to repair."""
     code = typst_code
     last_err: TypstCompileError | None = None
+    warned_truncation = False
 
     for attempt in range(max_retries + 1):
         source_path.write_text(code, encoding="utf-8")
@@ -75,6 +83,9 @@ def compile_with_self_healing(
                 model=llm_config.model,
                 temperature=0.1,
             )
+            if fix_resp.truncated and warnings is not None and not warned_truncation:
+                warned_truncation = True
+                warnings.append(_TRUNCATION_WARNING)
             code = extract_code_block(fix_resp.text, "typst")
 
     assert last_err is not None
@@ -99,9 +110,12 @@ def author_and_compile_report(
     workdir: Path,
     max_compile_retries: int = 4,
     render_pngs: bool = True,
+    warnings: list[str] | None = None,
 ) -> tuple[str, CompileResult]:
     """Generate the initial `report.typ` and compile it through the self-healing loop."""
     logo_rel = _stage_logo_if_present(branding, workdir)
+    if branding.logo_path and logo_rel is None and warnings is not None:
+        warnings.append(f"Logo file not found, rendering without logo: {branding.logo_path}")
 
     metadata_lines = [
         f"- **Title:** {plan.title}",
@@ -141,6 +155,8 @@ def author_and_compile_report(
         temperature=llm_config.temperature,
     )
     typst_code = extract_code_block(resp.text, "typst")
+    if resp.truncated and warnings is not None:
+        warnings.append(_TRUNCATION_WARNING)
     source_path = workdir / "report.typ"
     pdf_path = workdir / "report.pdf"
 
@@ -154,4 +170,5 @@ def author_and_compile_report(
         workdir=workdir,
         max_retries=max_compile_retries,
         render_pngs=render_pngs,
+        warnings=warnings,
     )

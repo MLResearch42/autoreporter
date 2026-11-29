@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class PlannedChart(BaseModel):
@@ -64,6 +64,22 @@ class ReportPlan(BaseModel):
     target_pages: int = Field(ge=1, le=50)
     editorial_notes: str = Field(default="", description="Pacing, density, and visual storytelling strategy.")
 
+    @field_validator("executive_bullets", mode="before")
+    @classmethod
+    def _trim_bullets(cls, value: Any) -> Any:
+        # An over-eager 7th bullet should not fail the whole plan.
+        if isinstance(value, list):
+            return [b for b in value if not (isinstance(b, str) and not b.strip())][:6]
+        return value
+
+    @field_validator("target_pages", mode="before")
+    @classmethod
+    def _clamp_pages(cls, value: Any) -> Any:
+        try:
+            return min(50, max(1, int(float(value))))
+        except (TypeError, ValueError):
+            return value
+
 
 class GeneratedArtifactScript(BaseModel):
     """A single Python script producing one or more SVG charts and/or verified CSV tables."""
@@ -81,6 +97,19 @@ class ArtifactScriptBatch(BaseModel):
     scripts: list[GeneratedArtifactScript] = Field(default_factory=list)
 
 
+_SEVERITY_ALIASES = {
+    "critical": "high",
+    "major": "high",
+    "severe": "high",
+    "moderate": "medium",
+    "med": "medium",
+    "minor": "low",
+    "trivial": "low",
+    "nit": "low",
+}
+_CHART_TARGET_ALIASES = {"chart", "charts", "figure", "svg", "plot", "graph", "image"}
+
+
 class PageIssue(BaseModel):
     """One concrete visual, layout, or editorial defect spotted during Stage 6 Visual QA."""
 
@@ -94,6 +123,39 @@ class PageIssue(BaseModel):
     description: str
     concrete_fix: str
 
+    # Vision models frequently return "High", "Layout", page 0 (document-wide), etc. Normalizing
+    # here avoids burning a JSON-repair round trip (or losing the whole QA round) on trivia.
+    @field_validator("page", mode="before")
+    @classmethod
+    def _clamp_page(cls, value: Any) -> Any:
+        try:
+            return max(1, int(float(value)))
+        except (TypeError, ValueError):
+            return 1 if value in (None, "", "all", "document") else value
+
+    @field_validator("severity", mode="before")
+    @classmethod
+    def _normalize_severity(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            val = value.strip().lower()
+            return _SEVERITY_ALIASES.get(val, val)
+        return value
+
+    @field_validator("target", mode="before")
+    @classmethod
+    def _normalize_target(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            val = value.strip().lower()
+            return "chart" if val in _CHART_TARGET_ALIASES else "typst"
+        return value
+
+    @field_validator("chart_svg_path", mode="before")
+    @classmethod
+    def _blank_path_to_none(cls, value: Any) -> Any:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
 
 class VisualReview(BaseModel):
     """Stage 6 output: structured Vision LLM critique of the compiled PDF pages."""
@@ -104,3 +166,14 @@ class VisualReview(BaseModel):
     )
     summary: str
     issues: list[PageIssue] = Field(default_factory=list)
+
+    @field_validator("overall_score", mode="before")
+    @classmethod
+    def _normalize_score(cls, value: Any) -> Any:
+        try:
+            score = float(value)
+        except (TypeError, ValueError):
+            return value
+        if 10.0 < score <= 100.0:
+            score /= 10.0  # model answered on a 0-100 scale
+        return min(10.0, max(1.0, score))

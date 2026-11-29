@@ -11,13 +11,18 @@ import os
 from pathlib import Path
 
 import pytest
-from dotenv import load_dotenv
 
 from autoreporter import BrandingConfig, LLMConfig, generate_report
 
+try:  # python-dotenv is a dev-only extra; its absence must not break offline test collection
+    from dotenv import load_dotenv
+except ImportError:  # pragma: no cover
+    load_dotenv = None
+
 FIXTURES_DIR = Path(__file__).resolve().parent.parent / "fixtures"
 
-load_dotenv()
+if load_dotenv is not None:
+    load_dotenv()
 
 
 @pytest.mark.live

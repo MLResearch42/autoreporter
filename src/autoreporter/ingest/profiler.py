@@ -130,12 +130,52 @@ def _unique_dest(data_dir: Path, filename: str) -> Path:
     return candidate
 
 
+def _looks_binary(path: Path, probe_bytes: int = 8192) -> bool:
+    """Heuristic: NUL bytes in the first block mean the file is not human-readable text."""
+    try:
+        with path.open("rb") as fh:
+            return b"\x00" in fh.read(probe_bytes)
+    except OSError:
+        return False
+
+
+def _detect_text_encoding(path: Path) -> str:
+    """Best-effort encoding detection for CSV/TSV/text exports that are not UTF-8.
+
+    Spreadsheet exports are frequently CP949 / Shift-JIS / Windows-1252; decoding them as UTF-8
+    either crashes (pandas) or silently injects U+FFFD into the LLM context.
+    """
+    raw = path.read_bytes()
+    try:
+        raw.decode("utf-8")
+        return "utf-8"
+    except UnicodeDecodeError:
+        pass
+    try:
+        from charset_normalizer import from_bytes
+
+        best = from_bytes(raw[:200_000]).best()
+        if best is not None and best.encoding:
+            return best.encoding
+    except Exception:
+        pass
+    return "latin-1"  # never fails; preserves bytes 1:1
+
+
+def _read_text_file(path: Path) -> str:
+    return path.read_text(encoding=_detect_text_encoding(path), errors="replace")
+
+
 def _load_tabular_file(path: Path) -> pd.DataFrame:
     ext = path.suffix.lower()
-    if ext == ".csv":
-        return pd.read_csv(path)
-    if ext == ".tsv":
-        return pd.read_csv(path, sep="\t")
+    if ext in {".csv", ".tsv"}:
+        sep = "\t" if ext == ".tsv" else ","
+        encoding = _detect_text_encoding(path)
+        try:
+            # utf-8-sig transparently strips an Excel BOM from the first header.
+            return pd.read_csv(path, sep=sep, encoding="utf-8-sig" if encoding == "utf-8" else encoding)
+        except pd.errors.EmptyDataError:
+            return pd.DataFrame()
     if ext == ".parquet":
         return pd.read_parquet(path)
     if ext in {".xlsx", ".xls"}:
@@ -163,8 +203,13 @@ def ingest_inputs(
             p = Path(item)
             if p.is_dir():
                 for child in sorted(p.iterdir()):
-                    if child.is_file() and not child.name.startswith("."):
-                        expanded_items.append(child)
+                    if not child.is_file() or child.name.startswith("."):
+                        continue
+                    ext = child.suffix.lower()
+                    if ext not in TABULAR_EXTS | IMAGE_EXTS | TEXT_EXTS and _looks_binary(child):
+                        bundle.warnings.append(f"Skipped unsupported binary file in directory: {child.name}")
+                        continue
+                    expanded_items.append(child)
             else:
                 expanded_items.append(item)
         else:
@@ -202,8 +247,18 @@ def ingest_inputs(
         if isinstance(item, (str, Path)):
             p = Path(item)
             if not p.exists():
-                # Treat non-existent multi-word or raw string as inline text input
-                if isinstance(item, str) and ("\n" in item or len(item) > 80 or not p.suffix):
+                # Treat non-existent multi-word or raw string as inline text input — but a single
+                # path-like token (e.g. a mistyped "./results" directory) must fail loudly instead
+                # of silently becoming the report's only "data".
+                looks_like_path = (
+                    isinstance(item, Path)
+                    or (not any(ch.isspace() for ch in item) and ("/" in item or "\\" in item))
+                )
+                if (
+                    isinstance(item, str)
+                    and not looks_like_path
+                    and ("\n" in item or len(item) > 80 or not p.suffix)
+                ):
                     dest = _unique_dest(data_dir, f"inline_notes_{inline_counter}.txt")
                     inline_counter += 1
                     dest.write_text(item, encoding="utf-8")
@@ -249,9 +304,15 @@ def ingest_inputs(
                     )
                 )
             else:
+                if ext not in TEXT_EXTS and _looks_binary(p):
+                    raise ValueError(
+                        f"Unsupported binary input file: {p.name}. Supported: tabular "
+                        f"{sorted(TABULAR_EXTS)}, images {sorted(IMAGE_EXTS)}, text {sorted(TEXT_EXTS)}."
+                    )
                 dest = _unique_dest(data_dir, p.name)
-                shutil.copy2(p, dest)
-                raw_text = dest.read_text(encoding="utf-8", errors="replace")
+                raw_text = _read_text_file(p)
+                # Stage a normalized UTF-8 copy so generated chart scripts can parse it reliably.
+                dest.write_text(raw_text, encoding="utf-8")
                 content, trunc = _summarize_large_text(raw_text)
                 kind = ext.lstrip(".") or "text"
                 bundle.documents.append(

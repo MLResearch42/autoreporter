@@ -37,9 +37,21 @@ class TypstCompileError(RuntimeError):
         return "\n\n".join(parts)
 
 
-def parse_typst_error_line(raw_error: str) -> int | None:
-    """Extract the first referenced line number from a Typst compiler error message."""
+def parse_typst_error_line(raw_error: str, source_name: str | None = None) -> int | None:
+    """Extract the first referenced line number from a Typst compiler error message.
+
+    When ``source_name`` is given, only locations inside that file are considered. Errors raised
+    inside ``theme.typ`` / ``base_components.typ`` reference *their* line numbers, which must not be
+    mapped onto ``report.typ`` (the trace usually contains the report.typ call site instead).
+    """
     # Common Typst formats: "file.typ:42:10" or "┌─ file.typ:42:10" or "line 42"
+    if source_name:
+        m = re.search(rf"(?:^|[\s/\\]){re.escape(source_name)}:(\d+):\d+", raw_error, flags=re.MULTILINE)
+        if m:
+            return int(m.group(1))
+        if re.search(r"\.typ:\d+:\d+", raw_error):
+            # Located only in other files (theme components) — no reliable report.typ line.
+            return None
     m = re.search(r"\.typ:(\d+):\d+", raw_error)
     if m:
         return int(m.group(1))
@@ -47,6 +59,27 @@ def parse_typst_error_line(raw_error: str) -> int | None:
     if m:
         return int(m.group(1))
     return None
+
+
+def _format_typst_exception(exc: BaseException) -> str:
+    """Render a typst-py exception with its full diagnostic (file:line:col, hints, call trace).
+
+    ``str(typst.TypstError)`` only contains the bare message (e.g. ``"unclosed delimiter"``) with no
+    location, which starves the LLM self-healing loop. The structured attributes carry the
+    annotated source snippet, hints, and the call-site trace.
+    """
+    diagnostic = getattr(exc, "diagnostic", None)
+    if not isinstance(diagnostic, str) or not diagnostic.strip():
+        return str(exc)
+    parts = [diagnostic.rstrip()]
+    hints = getattr(exc, "hints", None) or []
+    if hints and not any(str(h) in diagnostic for h in hints):
+        parts.append("\n".join(f"hint: {h}" for h in hints))
+    trace = [str(t).rstrip() for t in (getattr(exc, "trace", None) or [])]
+    extra_trace = [t for t in trace if t and t not in diagnostic and t.removeprefix("at ") not in diagnostic]
+    if extra_trace:
+        parts.append("Call trace:\n" + "\n".join(extra_trace))
+    return "\n".join(parts)
 
 
 @dataclass
@@ -92,11 +125,11 @@ class TypstCompiler:
                 ignore_system_fonts=self.ignore_system_fonts,
             )
         except Exception as exc:
-            raw_msg = str(exc)
+            raw_msg = _format_typst_exception(exc)
             raise TypstCompileError(
                 f"Typst compilation failed for {src.name}: {raw_msg}",
                 raw_error=raw_msg,
-                line_number=parse_typst_error_line(raw_msg),
+                line_number=parse_typst_error_line(raw_msg, src.name),
             ) from exc
 
         if not isinstance(pdf_raw, (bytes, bytearray)):
@@ -139,11 +172,11 @@ class TypstCompiler:
                 ppi=ppi,
             )
         except Exception as exc:
-            raw_msg = str(exc)
+            raw_msg = _format_typst_exception(exc)
             raise TypstCompileError(
                 f"Typst PNG rendering failed for {src.name}: {raw_msg}",
                 raw_error=raw_msg,
-                line_number=parse_typst_error_line(raw_msg),
+                line_number=parse_typst_error_line(raw_msg, src.name),
             ) from exc
 
         if isinstance(raw, (bytes, bytearray)):

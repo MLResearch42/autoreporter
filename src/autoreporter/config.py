@@ -54,19 +54,22 @@ class LLMConfig(BaseModel):
         """Resolve 'auto' into either 'openai' or 'anthropic'."""
         if self.provider != "auto":
             return self.provider
-        # If base_url explicitly indicates an OpenAI-compatible proxy (e.g. Gemini OpenAI compat)
         if self.base_url:
-            lower_url = self.base_url.lower()
-            if "openai" in lower_url or lower_url.rstrip("/").endswith("/v1"):
-                # Still respect explicit anthropic.com base_url
-                if "anthropic" not in lower_url:
-                    if not self.model.lower().startswith("claude"):
-                        return "openai"
+            lower_url = self.base_url.lower().rstrip("/")
             if "anthropic" in lower_url:
                 return "anthropic"
+            # OpenAI-compatible proxies (Gemini OpenAI-compat, LiteLLM, vLLM, internal gateways).
+            # The Anthropic SDK appends `/v1/messages` itself, so a base_url ending in `/v1` is an
+            # OpenAI-style endpoint even when it serves `claude-*` model names.
+            if "openai" in lower_url or lower_url.endswith("/v1"):
+                return "openai"
         if self.model.lower().startswith("claude"):
             return "anthropic"
         return "openai"
+
+    def _looks_like_gemini(self) -> bool:
+        url = (self.base_url or "").lower()
+        return "generativelanguage.googleapis.com" in url or self.model.lower().startswith("gemini")
 
     def resolved_api_key(self) -> str:
         """Resolve the API key from explicit config or environment variables."""
@@ -82,7 +85,13 @@ class LLMConfig(BaseModel):
                 if val:
                     return val
         else:
-            for name in ("OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY"):
+            # Never ship an OpenAI key to Google (or vice versa) when both are set.
+            names = (
+                ("GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY")
+                if self._looks_like_gemini()
+                else ("OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY")
+            )
+            for name in names:
                 val = os.environ.get(name)
                 if val:
                     return val

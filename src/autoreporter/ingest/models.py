@@ -92,6 +92,7 @@ class DataBundle:
     datasets: list[DatasetProfile] = field(default_factory=list)
     documents: list[TextDocument] = field(default_factory=list)
     images: list[ImageAsset] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
     def to_prompt_context(self) -> str:
         sections: list[str] = []

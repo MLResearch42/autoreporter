@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -19,16 +20,45 @@ def _cmd_themes_list(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _positive_int(value: str) -> int:
+    ivalue = int(value)
+    if ivalue < 1:
+        raise argparse.ArgumentTypeError(f"must be >= 1, got {value}")
+    return ivalue
+
+
+def _non_negative_int(value: str) -> int:
+    ivalue = int(value)
+    if ivalue < 0:
+        raise argparse.ArgumentTypeError(f"must be >= 0, got {value}")
+    return ivalue
+
+
+def _build_llm_config(args: argparse.Namespace) -> LLMConfig:
+    """Build LLMConfig passing only flags the user actually set.
+
+    Passing ``None``/hard-coded defaults explicitly would bypass LLMConfig's env-var default
+    factories, silently ignoring AUTOREPORTER_MODEL / _PROVIDER / _BASE_URL / _VISION_MODEL /
+    _CA_BUNDLE.
+    """
+    overrides = {
+        "provider": args.provider,
+        "model": args.model,
+        "base_url": args.base_url,
+        "api_key": args.api_key,
+        "vision_model": args.vision_model,
+        "ca_bundle": args.ca_bundle,
+        "temperature": args.temperature,
+        "max_tokens": args.max_tokens,
+    }
+    kwargs = {k: v for k, v in overrides.items() if v is not None}
+    if args.insecure:
+        kwargs["verify_ssl"] = False
+    return LLMConfig(**kwargs)
+
+
 def _cmd_build(args: argparse.Namespace) -> int:
-    llm_cfg = LLMConfig(
-        provider=args.provider,
-        model=args.model,
-        base_url=args.base_url,
-        api_key=args.api_key,
-        vision_model=args.vision_model,
-        ca_bundle=args.ca_bundle,
-        temperature=args.temperature,
-    )
+    llm_cfg = _build_llm_config(args)
     branding = BrandingConfig(
         title=args.title,
         author=args.author,
@@ -112,20 +142,27 @@ def build_parser() -> argparse.ArgumentParser:
     build_p.add_argument("-o", "--output", default=None, help="Output PDF path (overrides --output-dir/--output-filename)")
     build_p.add_argument("--output-dir", default=None, help="Output directory")
     build_p.add_argument("--output-filename", default=None, help="Output PDF filename")
-    build_p.add_argument("--provider", default="auto", choices=["auto", "openai", "anthropic"])
-    build_p.add_argument("--model", default="gpt-4o", help="LLM model name (or set AUTOREPORTER_MODEL)")
+    build_p.add_argument(
+        "--provider",
+        default=None,
+        choices=["auto", "openai", "anthropic"],
+        help="LLM SDK to use (default: AUTOREPORTER_PROVIDER or 'auto')",
+    )
+    build_p.add_argument("--model", default=None, help="LLM model name (default: AUTOREPORTER_MODEL or gpt-4o)")
     build_p.add_argument("--base-url", default=None, help="Custom LLM API base URL (or set AUTOREPORTER_BASE_URL)")
     build_p.add_argument("--api-key", default=None, help="API key (or set AUTOREPORTER_API_KEY)")
-    build_p.add_argument("--vision-model", default=None, help="Optional override model for Visual QA")
-    build_p.add_argument("--ca-bundle", default=None, help="Optional corporate TLS CA bundle path")
-    build_p.add_argument("--temperature", type=float, default=0.3)
+    build_p.add_argument("--vision-model", default=None, help="Optional override model for Visual QA (or AUTOREPORTER_VISION_MODEL)")
+    build_p.add_argument("--ca-bundle", default=None, help="Optional corporate TLS CA bundle path (or AUTOREPORTER_CA_BUNDLE)")
+    build_p.add_argument("--insecure", action="store_true", help="Disable TLS certificate verification (not recommended)")
+    build_p.add_argument("--temperature", type=float, default=None, help="Sampling temperature (default 0.3)")
+    build_p.add_argument("--max-tokens", type=_positive_int, default=None, help="Max output tokens per LLM call (default 8192)")
     build_p.add_argument("--audience", default="mixed", choices=["executive", "technical", "mixed", "stakeholder"])
     build_p.add_argument("--tone", default=None)
-    build_p.add_argument("--max-pages", type=int, default=None)
+    build_p.add_argument("--max-pages", type=_positive_int, default=None)
     build_p.add_argument("--page-size", default="letter", choices=["letter", "a4", "widescreen_16_9"])
     build_p.add_argument("--toc", default="auto", choices=["auto", "true", "false"])
     build_p.add_argument("--no-charts", action="store_true", help="Disable Stage 3 chart generation")
-    build_p.add_argument("--qa-rounds", type=int, default=2, help="Vision QA polish rounds (0 to disable)")
+    build_p.add_argument("--qa-rounds", type=_non_negative_int, default=2, help="Vision QA polish rounds (0 to disable)")
     build_p.add_argument("--title", default=None)
     build_p.add_argument("--author", default=None)
     build_p.add_argument("--org", default=None)
@@ -142,7 +179,19 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    return int(args.func(args))
+    try:
+        return int(args.func(args))
+    except (FileNotFoundError, KeyError, ValueError) as exc:
+        # Expected user errors (missing input, unknown theme, no API key, bad config):
+        # print a clean message instead of a traceback (set AUTOREPORTER_DEBUG=1 for the trace).
+        if os.environ.get("AUTOREPORTER_DEBUG"):
+            raise
+        msg = exc.args[0] if isinstance(exc, KeyError) and exc.args else exc
+        print(f"autoreporter: error: {msg}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("autoreporter: interrupted", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

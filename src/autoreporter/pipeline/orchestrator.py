@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import tempfile
+import unicodedata
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Literal
@@ -26,8 +27,10 @@ from autoreporter.themes.registry import ThemeRegistry
 
 
 def _slugify(text: str) -> str:
-    slug = re.sub(r"[^a-zA-Z0-9]+", "_", text.strip().lower()).strip("_")
-    return slug[:64] or "report"
+    # Unicode-aware: keep letters/digits of any script so e.g. Korean or Japanese titles produce
+    # meaningful, distinct filenames instead of all collapsing to "report.pdf".
+    slug = re.sub(r"[\W_]+", "_", unicodedata.normalize("NFKC", text).strip().lower()).strip("_")
+    return slug[:64].rstrip("_") or "report"
 
 
 def _resolve_llm_config(
@@ -162,10 +165,16 @@ def generate_report(
         # Stage 1: Ingestion & deterministic profiling
         _notify("Stage 1/6: Ingesting and profiling inputs...")
         bundle = ingest_inputs(inputs, workdir)
+        warnings.extend(bundle.warnings)
 
         # Stage 2: Editorial Planner
         if plan_override is not None:
-            plan = plan_override
+            plan = plan_override.model_copy(deep=True)
+            # An explicit theme argument wins; otherwise validate the plan's own choice up front.
+            if theme.strip().lower() != "auto":
+                plan.chosen_theme = registry.get(theme).id
+            else:
+                plan.chosen_theme = registry.get(plan.chosen_theme).id
         else:
             _notify("Stage 2/6: Planning report structure and visual story...")
             plan = build_report_plan(
@@ -196,7 +205,7 @@ def generate_report(
                 theme=plan.chosen_theme,
                 title=plan.title,
                 plan=plan.model_dump(),
-                warnings=["Dry run completed (plan generated; PDF not compiled)."],
+                warnings=[*warnings, "Dry run completed (plan generated; PDF not compiled)."],
             )
 
         # Stage active theme into workspace
@@ -234,6 +243,7 @@ def generate_report(
             prompt=prompt,
             workdir=workdir,
             render_pngs=visual_qa_rounds > 0,
+            warnings=warnings,
         )
 
         # Stage 6: Vision QA Review Loop
@@ -259,7 +269,8 @@ def generate_report(
             qa_history = qa_out.history
             warnings.extend(qa_out.warnings)
 
-        # Write final PDF
+        # Write final PDF (output_filename may include a sub-directory)
+        final_pdf_path.parent.mkdir(parents=True, exist_ok=True)
         final_pdf_path.write_bytes(compile_res.pdf_bytes)
 
         # Persist intermediates if requested

@@ -6,14 +6,35 @@ import base64
 import io
 import json
 import re
+import ssl
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal, TypeVar
 
 from PIL import Image
 from pydantic import BaseModel, ValidationError
 
 T = TypeVar("T", bound=BaseModel)
+
+
+def build_httpx_verify(ca_bundle: str | None, verify_ssl: bool) -> bool | ssl.SSLContext:
+    """Build the ``verify`` argument for ``httpx.Client`` (corporate CA bundles supported).
+
+    Passing a CA bundle *path string* to httpx is deprecated (httpx >= 0.28), so an explicit
+    ``SSLContext`` is created instead. A missing bundle path fails fast with a clear message rather
+    than surfacing later as an opaque TLS handshake error.
+    """
+    if not verify_ssl:
+        return False
+    if ca_bundle:
+        bundle = Path(ca_bundle).expanduser()
+        if not bundle.exists():
+            raise FileNotFoundError(f"CA bundle not found: {bundle}")
+        if bundle.is_dir():
+            return ssl.create_default_context(capath=str(bundle))
+        return ssl.create_default_context(cafile=str(bundle))
+    return True
 
 
 @dataclass
@@ -62,6 +83,7 @@ class LLMResponse:
     text: str
     model: str
     usage: dict[str, int] = field(default_factory=dict)
+    truncated: bool = False  # True when generation stopped because it hit max_tokens
 
 
 def extract_json_payload(text: str) -> Any:
@@ -94,17 +116,62 @@ def extract_json_payload(text: str) -> Any:
     raise ValueError(f"Could not extract valid JSON from LLM response:\n{stripped[:600]}")
 
 
+_FENCE_LINE = re.compile(r"^\s*(`{3,}|~{3,})\s*([A-Za-z0-9_+.#-]*)\s*$")
+_LANG_ALIASES: dict[str, set[str]] = {
+    "typst": {"typst", "typ"},
+    "python": {"python", "py", "python3"},
+    "json": {"json"},
+}
+
+
+def _parse_fenced_blocks(text: str) -> list[tuple[str, str]]:
+    """Return ``(language, body)`` for each top-level fenced block, honouring nested fences.
+
+    Typst documents legitimately contain their own raw blocks (```` ```python ... ``` ````), so a
+    naive non-greedy regex would cut ``report.typ`` off at the first inner fence. Inner fences that
+    open with a language tag are tracked as nested; a bare fence closes the innermost open block.
+    A block left unclosed (e.g. the response hit ``max_tokens``) runs to the end of the text.
+    """
+    lines = text.splitlines()
+    blocks: list[tuple[str, str]] = []
+    i = 0
+    while i < len(lines):
+        opening = _FENCE_LINE.match(lines[i])
+        if not opening:
+            i += 1
+            continue
+        fence, lang = opening.group(1), opening.group(2).lower()
+        body: list[str] = []
+        depth = 0
+        j = i + 1
+        while j < len(lines):
+            inner = _FENCE_LINE.match(lines[j])
+            if inner and inner.group(1)[0] == fence[0]:
+                if inner.group(2):
+                    depth += 1
+                elif depth > 0:
+                    depth -= 1
+                elif len(inner.group(1)) >= len(fence):
+                    break
+            body.append(lines[j])
+            j += 1
+        blocks.append((lang, "\n".join(body)))
+        i = j + 1
+    return blocks
+
+
 def extract_code_block(text: str, language: str | None = None) -> str:
     """Extract code from a markdown fenced block, or return trimmed text if unfenced."""
     stripped = text.strip()
+    blocks = [(lang, body.strip()) for lang, body in _parse_fenced_blocks(stripped)]
+    blocks = [(lang, body) for lang, body in blocks if body]
     if language:
-        pattern = rf"```{re.escape(language)}\s*\n([\s\S]*?)```"
-        matches = re.findall(pattern, stripped, flags=re.IGNORECASE)
-        if matches:
-            return matches[-1].strip()
-    generic = re.findall(r"```[a-zA-Z0-9_-]*\s*\n([\s\S]*?)```", stripped)
-    if generic:
-        return generic[-1].strip()
+        wanted = _LANG_ALIASES.get(language.lower(), {language.lower()})
+        matching = [body for lang, body in blocks if lang in wanted]
+        if matching:
+            return matching[-1]
+    if blocks:
+        return blocks[-1][1]
     return stripped
 
 

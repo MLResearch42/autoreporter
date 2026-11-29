@@ -9,7 +9,7 @@ from autoreporter.compiler.typst_runner import CompileResult, TypstCompileError,
 from autoreporter.config import LLMConfig, QARoundResult
 from autoreporter.llm.base import ChatMessage, ImageInput, LLMClient, extract_code_block
 from autoreporter.pipeline.author import compile_with_self_healing
-from autoreporter.pipeline.charts import BuiltArtifacts, rebuild_chart_for_qa
+from autoreporter.pipeline.charts import BuiltArtifacts, rebuild_chart_for_qa, resolve_chart_key
 from autoreporter.pipeline.prompts import AUTHOR_SYSTEM_PROMPT, VISUAL_REVIEWER_SYSTEM_PROMPT
 from autoreporter.pipeline.schemas import ReportPlan, VisualReview
 
@@ -36,8 +36,27 @@ def _select_pages_for_review(png_pages: list[bytes], max_images: int = 8) -> lis
     if remaining > 0:
         step = (total - 5) / float(remaining + 1)
         for k in range(1, remaining + 1):
-            indices.add(2 + max(1, round(step * k)))
-    return [(idx + 1, png_pages[idx]) for idx in sorted(indices)]
+            idx = min(2 + max(1, round(step * k)), total - 3)
+            indices.add(idx)
+    ordered = sorted(indices)[:max_images]
+    return [(idx + 1, png_pages[idx]) for idx in ordered]
+
+
+def _patch_rejection_reason(original: str, patched: str, truncated: bool = False) -> str | None:
+    """Return why a QA patch looks degenerate (and must not replace a working document), or None.
+
+    A blank or heavily-gutted `report.typ` still compiles (to an empty page), and if the following
+    review round then fails, that unscored version would be shipped as the final PDF.
+    """
+    if truncated:
+        return "LLM response was truncated at max_tokens"
+    if not patched.strip():
+        return "empty response"
+    if 'import "theme.typ"' in original and 'import "theme.typ"' not in patched:
+        return "theme import was dropped"
+    if len(patched) < 0.5 * len(original):
+        return f"document shrank from {len(original)} to {len(patched)} characters"
+    return None
 
 
 def run_visual_qa_loop(
@@ -76,6 +95,7 @@ def run_visual_qa_loop(
     best_code = current_code
     best_compile = current_compile
     best_score: float = -1.0
+    last_round_compile_ok = True  # tracks whether the most recent recompile succeeded
 
     for round_idx in range(1, rounds + 1):
         selected = _select_pages_for_review(current_compile.png_pages, max_images=8)
@@ -131,24 +151,38 @@ def run_visual_qa_loop(
             history.append(round_rec)
             break
 
-        # 1) Rebuild any flagged charts first
-        chart_issues = [iss for iss in actionable if iss.target == "chart" and iss.chart_svg_path]
+        # 1) Rebuild any flagged charts first. Chart issues that cannot be traced back to a
+        #    generated script (user-supplied images, unknown paths) are handled as layout fixes.
+        typst_issues = [iss for iss in actionable if iss.target == "typst"]
         rebuilt: list[str] = []
         grouped_chart_fixes: dict[str, list[str]] = {}
-        for iss in chart_issues:
-            assert iss.chart_svg_path is not None
-            grouped_chart_fixes.setdefault(iss.chart_svg_path, []).append(
+        for iss in actionable:
+            if iss.target != "chart":
+                continue
+            chart_key = (
+                resolve_chart_key(iss.chart_svg_path, artifacts, workdir)
+                if iss.chart_svg_path
+                else None
+            )
+            if chart_key is None:
+                typst_issues.append(iss)
+                continue
+            grouped_chart_fixes.setdefault(chart_key, []).append(
                 f"- Page {iss.page} ({iss.severity}): {iss.description} -> Fix: {iss.concrete_fix}"
             )
         for chart_rel, fix_lines in grouped_chart_fixes.items():
-            ok = rebuild_chart_for_qa(
-                llm=llm,
-                llm_config=llm_config,
-                chart_rel_path=chart_rel,
-                fix_instruction="\n".join(fix_lines),
-                artifacts=artifacts,
-                workdir=workdir,
-            )
+            try:
+                ok = rebuild_chart_for_qa(
+                    llm=llm,
+                    llm_config=llm_config,
+                    chart_rel_path=chart_rel,
+                    fix_instruction="\n".join(fix_lines),
+                    artifacts=artifacts,
+                    workdir=workdir,
+                )
+            except Exception as exc:  # never lose an already-valid PDF to a QA side quest
+                ok = False
+                warnings.append(f"QA round {round_idx}: chart rebuild error for {chart_rel}: {exc}")
             if ok:
                 rebuilt.append(chart_rel)
             else:
@@ -156,35 +190,46 @@ def run_visual_qa_loop(
         round_rec.rebuilt_charts = rebuilt
 
         # 2) Patch report.typ for Typst/layout issues (or recompile if only charts changed)
-        typst_issues = [iss for iss in actionable if iss.target == "typst"]
         patched_code = current_code
         if typst_issues:
             issues_text = "\n".join(
                 f"- Page {iss.page} [{iss.severity.upper()}]: {iss.description}\n  Concrete fix: {iss.concrete_fix}"
                 for iss in typst_issues
             )
-            patch_resp = llm.complete(
-                [
-                    ChatMessage(role="system", text=AUTHOR_SYSTEM_PROMPT),
-                    ChatMessage(
-                        role="user",
-                        text=(
-                            f"Apply the following Visual QA layout fixes from review round {round_idx} "
-                            f"(current page count: {current_compile.page_count}, {budget_note}):\n\n"
-                            f"{issues_text}\n\n"
-                            f"Current `report.typ`:\n```typst\n{current_code}\n```\n\n"
-                            "Return ONLY the complete updated `report.typ` inside ```typst ... ```. "
-                            "Preserve all factual content and verified CSV/chart references."
+            try:
+                patch_resp = llm.complete(
+                    [
+                        ChatMessage(role="system", text=AUTHOR_SYSTEM_PROMPT),
+                        ChatMessage(
+                            role="user",
+                            text=(
+                                f"Apply the following Visual QA layout fixes from review round {round_idx} "
+                                f"(current page count: {current_compile.page_count}, {budget_note}):\n\n"
+                                f"{issues_text}\n\n"
+                                f"Current `report.typ`:\n```typst\n{current_code}\n```\n\n"
+                                "Return ONLY the complete updated `report.typ` inside ```typst ... ```. "
+                                "Preserve all factual content and verified CSV/chart references."
+                            ),
                         ),
-                    ),
-                ],
-                model=llm_config.model,
-                temperature=0.15,
-            )
-            patched_code = extract_code_block(patch_resp.text, "typst")
-            round_rec.applied_typst_patch = True
+                    ],
+                    model=llm_config.model,
+                    temperature=0.15,
+                )
+                candidate = extract_code_block(patch_resp.text, "typst")
+                rejection = _patch_rejection_reason(current_code, candidate, patch_resp.truncated)
+                if rejection:
+                    warnings.append(f"QA round {round_idx}: discarded Typst patch ({rejection}).")
+                else:
+                    patched_code = candidate
+                    round_rec.applied_typst_patch = True
+            except Exception as exc:
+                warnings.append(f"QA round {round_idx}: Typst patch request failed: {exc}")
 
         history.append(round_rec)
+
+        if not round_rec.applied_typst_patch and not rebuilt:
+            # Nothing changed, so re-reviewing the identical document would only waste a round.
+            break
 
         try:
             current_code, current_compile = compile_with_self_healing(
@@ -197,10 +242,14 @@ def run_visual_qa_loop(
                 workdir=workdir,
                 max_retries=3,
                 render_pngs=True,
+                warnings=warnings,
             )
-        except TypstCompileError as exc:
+            last_round_compile_ok = True
+        except Exception as exc:  # TypstCompileError or an LLM failure while self-healing
+            last_round_compile_ok = False
+            reason = "failed to compile" if isinstance(exc, TypstCompileError) else "errored"
             warnings.append(
-                f"QA round {round_idx} patch failed to compile; kept previous best PDF. ({exc})"
+                f"QA round {round_idx} patch {reason}; kept previous best PDF. ({exc})"
             )
             break
 
@@ -209,14 +258,13 @@ def run_visual_qa_loop(
         # Never completed a scoring round; keep current
         best_code = current_code
         best_compile = current_compile
-    elif current_compile is not best_compile:
-        # If the final patched compile wasn't scored yet (last round broke early), prefer latest valid compile
-        # only when it succeeded after fixes on the last round; otherwise keep best_compile.
-        pass
 
-    # If the last round applied fixes and recompiled cleanly, check whether we should keep it
-    if history and (history[-1].applied_typst_patch or history[-1].rebuilt_charts):
-        # We recompiled after the final fix round, so current_compile incorporates the fixes
+    # If the last round applied fixes and recompiled successfully, use the latest version
+    if (
+        history
+        and (history[-1].applied_typst_patch or history[-1].rebuilt_charts)
+        and last_round_compile_ok
+    ):
         final_code = current_code
         final_compile = current_compile
     else:

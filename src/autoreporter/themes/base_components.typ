@@ -568,6 +568,8 @@
   let rad = _len(tokens.layout.radius)
 
   (items, title: "Executive Summary", highlight: none) => {
+    // `([Only bullet])` is content, not an array, in Typst — accept a lone item gracefully.
+    let items = if type(items) == array { items } else { (items,) }
     block(
       width: 100%,
       fill: surface,
@@ -602,6 +604,8 @@
   let rad = _len(tokens.layout.radius)
 
   (metrics) => {
+    // `((label: ..., value: ...))` is a single dictionary, not an array of one — normalize it.
+    let metrics = if type(metrics) == dictionary { (metrics,) } else { metrics }
     let n = calc.max(1, calc.min(4, metrics.len()))
     block(width: 100%, breakable: false, above: 8pt, below: 12pt)[
       #grid(
@@ -683,8 +687,13 @@
       return []
     }
     let header_row = rows.first()
-    let data_rows = rows.slice(1)
     let ncols = header_row.len()
+    // Pad/trim ragged rows (CSV exports with trailing commas or missing cells) so cells never
+    // shift into the wrong columns after flattening.
+    let data_rows = rows.slice(1).map(r => {
+      let r = if type(r) == array { r } else { (r,) }
+      if r.len() >= ncols { r.slice(0, ncols) } else { r + ("",) * (ncols - r.len()) }
+    })
     let pad_y = if compact { 4.5pt } else { 6pt }
     let pad_x = if compact { 6pt } else { 7.5pt }
     let font_sz = if compact { 8pt } else { 8.6pt }
