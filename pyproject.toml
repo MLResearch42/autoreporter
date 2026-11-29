@@ -3,7 +3,7 @@ requires = ["hatchling>=1.24.0"]
 build-backend = "hatchling.build"
 
 [project]
-name = "autoreporter"
+name = "autoreporter-ai"
 version = "0.1.0"
 description = "Offline-first LLM-driven publication-grade PDF report generator powered by Typst, Python charting, and curated design themes."
 readme = "README.md"
@@ -47,6 +47,11 @@ dev = [
     "twine>=5.0.0",
     "python-dotenv>=1.0.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/MLResearch42/autoreporter"
+Repository = "https://github.com/MLResearch42/autoreporter"
+Issues = "https://github.com/MLResearch42/autoreporter/issues"
 
 [project.scripts]
 autoreporter = "autoreporter.cli:main"

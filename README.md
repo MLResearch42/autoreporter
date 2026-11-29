@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" alt="AutoReporter — Offline-first LLM-driven PDF report generator" width="100%" />
+  <img src="https://raw.githubusercontent.com/MLResearch42/autoreporter/main/assets/banner.png" alt="AutoReporter — Offline-first LLM-driven PDF report generator" width="100%" />
 </p>
 
 # AutoReporter
@@ -76,10 +76,12 @@ A single file, a list of files, a whole folder, or live Python objects:
 ## Install & Quickstart
 
 ```bash
-pip install autoreporter
+pip install autoreporter-ai
 # Optional Parquet & Excel file support:
-pip install "autoreporter[all-formats]"
+pip install "autoreporter-ai[all-formats]"
 ```
+
+*(Installs as `autoreporter-ai` on PyPI; imports in Python as `import autoreporter` and provides the `autoreporter` CLI.)*
 
 ### Python (One Call)
 
