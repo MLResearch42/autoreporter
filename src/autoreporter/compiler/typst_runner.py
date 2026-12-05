@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -182,6 +183,20 @@ class TypstCompiler:
         if isinstance(raw, (bytes, bytearray)):
             return [bytes(raw)]
         return [bytes(page) for page in raw]
+
+    def render_image_png(self, image_rel_path: str, root: str | Path, ppi: float) -> bytes:
+        """Rasterize one image file under `root` (e.g. a chart SVG) exactly as Typst draws it."""
+        root_dir = Path(root).resolve()
+        src = root_dir / "_ar_image_preview.typ"
+        src.write_text(
+            "#set page(width: auto, height: auto, margin: 0pt)\n"
+            f"#image({json.dumps(image_rel_path, ensure_ascii=False)})\n",
+            encoding="utf-8",
+        )
+        try:
+            return self.render_pages_png(src, root=root_dir, ppi=ppi)[0]
+        finally:
+            src.unlink(missing_ok=True)
 
     @staticmethod
     def _count_pdf_pages(pdf_bytes: bytes) -> int:

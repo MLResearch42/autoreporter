@@ -14,6 +14,10 @@ from autoreporter.pipeline.prompts import AUTHOR_SYSTEM_PROMPT
 from autoreporter.pipeline.schemas import ReportPlan
 from autoreporter.themes.registry import ThemeSpec
 
+# Page PNGs for Visual QA: the highest resolution at which Letter, A4 and 16:9 pages all fit the
+# vision model's image limits natively, so nothing is resampled (checked in the unit tests).
+REVIEW_PAGE_PPI = 195.0
+
 
 def _stage_logo_if_present(branding: BrandingConfig, workdir: Path) -> str | None:
     if not branding.logo_path:
@@ -58,7 +62,7 @@ def compile_with_self_healing(
                 output_path=output_pdf_path,
                 root=workdir,
                 render_pngs=render_pngs,
-                ppi=144.0,
+                ppi=REVIEW_PAGE_PPI,
             )
             return code, res
         except TypstCompileError as exc:

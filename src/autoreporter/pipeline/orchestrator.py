@@ -209,7 +209,7 @@ def generate_report(
             )
 
         # Stage active theme into workspace
-        theme_spec = registry.stage_into(plan.chosen_theme, workdir)
+        theme_spec = registry.stage_into(plan.chosen_theme, workdir, page_size=page_size)
 
         # Stage 3: Grounded Python charts & verified CSV tables
         _notify("Stage 3/6: Computing verified tables and rendering theme-matched SVG charts...")

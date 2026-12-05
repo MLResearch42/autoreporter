@@ -18,8 +18,10 @@ TYPST_COMPONENT_API_REFERENCE = """
    - Automatically inserts a level-1 heading, keeps heading attached to following content (`sticky: true`).
 7. `== Subsection Title` and `=== Sub-subsection Title`
    - Standard Typst headings (`==` / `===`) are automatically styled by the theme.
-8. `#figure_block("charts/name.svg", "Figure 1: Informative takeaway caption.", source: "Dataset / Experiment note.", width: 100%)`
+8. `#figure_block("charts/name.svg", "Figure 1: Informative takeaway caption.", source: "Dataset / Experiment note.")`
    - Always use crisp, insight-driven captions (not just "Chart of X").
+   - Do NOT pass `width:` for generated charts: they are drawn at their exact printed size, so scaling them makes their text too small or too large.
+   - Put charts marked "half width" in the manifest inside `#two_col(...)`; never put a full-width chart inside `#two_col(...)` (it would be shrunk to half size).
 9. `#styled_table(csv("tables/name.csv"), caption: "Table 1: Verified Summary", highlight_col: 1, compact: false)`
    - Strongly prefer loading verified tables directly via `csv("tables/...")` so every number is exact!
    - Alternatively, small hand-authored tables can pass an array of string arrays: `(("Col A", "Col B"), ("Row 1", "12.4"))`.
@@ -71,13 +73,15 @@ Strict Rules:
   import ar_theme
   ar_theme.apply()
   ```
-- Save every chart using `ar_theme.save_svg(fig, "charts/<name>.svg")`.
+- Save every chart using `ar_theme.save_svg(fig, "charts/<name>.svg")` for a full-width chart, or `ar_theme.save_svg(fig, "charts/<name>.svg", width="half")` for a chart meant to sit beside another one in a two-column layout.
 - Use colors ONLY from `ar_theme.PRIMARY`, `ar_theme.ACCENT`, `ar_theme.PALETTE`, `ar_theme.MUTED`, `ar_theme.SUCCESS`, `ar_theme.WARNING`, `ar_theme.DANGER`.
 - Read input files from the exact relative paths provided (e.g., `data/metrics.csv`, `data/experiments.txt`). NEVER invent or fabricate data points — compute everything directly from the real input files (or parse metrics faithfully from the log/text files).
 - Make charts immediately readable at print scale:
-  - Choose appropriate `figsize`: full-width single chart `(7.2, 3.2)` to `(7.4, 3.6)`; side-by-side 2-panel `(7.6, 3.0)`; compact half-width `(3.8, 2.8)`.
-  - Label axes clearly with units; add subtle direct value labels where helpful; avoid overlapping tick labels (use horizontal bars for long category names, or rotate 20-35° with `ha="right"`).
-  - Keep legends uncluttered (top/outside or direct line labels) and call `fig.tight_layout()` before `ar_theme.save_svg(fig, ...)`.
+  - `save_svg` resizes the figure to its exact printed width (`ar_theme.FULL_WIDTH_IN` or `ar_theme.HALF_WIDTH_IN` inches) and keeps your aspect ratio, so font sizes in points are the sizes printed in the PDF. Create figures at that width so you see the real space, e.g. `plt.subplots(figsize=(ar_theme.FULL_WIDTH_IN, 3.0))` or `plt.subplots(figsize=(ar_theme.HALF_WIDTH_IN, 2.6))`, and give charts with many categories enough height.
+  - Never set any text smaller than 7pt.
+  - Label axes clearly with units; add subtle direct value labels where helpful. For bar charts with more than ~5 categories or category names longer than ~10 characters, use horizontal bars (`ax.barh`) so labels never collide; only rotate tick labels (30° with `ha="right"`) for short labels.
+  - Keep legends uncluttered (top/outside or direct line labels). Do not call `fig.tight_layout()`: `save_svg` applies constrained layout.
+  - `save_svg` checks the layout and raises `ar_theme.ChartLayoutError` if any text overlaps other text, is cut off at the figure edge, or is smaller than 7pt. If you get that error, change the layout (horizontal bars, fewer or shorter labels, a taller figure, value labels only where they fit) rather than shrinking fonts.
 - Format numbers cleanly in output CSV tables (sensible decimal rounding, clear column headers, compact enough to fit cleanly on a Letter/A4 page without wrapping awkwardly — ideally ≤ 6-7 columns per table).
 - Ensure `tables/` and `charts/` parent directories are created (`pathlib.Path(...).parent.mkdir(parents=True, exist_ok=True)`).
 """
@@ -103,7 +107,7 @@ VISUAL_REVIEWER_SYSTEM_PROMPT = """You are a ruthless Print Art Director & Edito
 Examine every single page image carefully alongside the `report.typ` source and report plan. Look for:
 1. **Overflow & Clipping (HIGH severity):** Tables spilling past margins, overlapping text, truncated chart titles/axis labels, colliding legends, broken/missing images, or raw unescaped Typst markup (`#`, `$`, `*`) visible in rendered text.
 2. **Pagination & Whitespace Defects (HIGH/MEDIUM severity):** Awkward trailing page with just 2-5 lines, giant unintentional empty half-page voids caused by an oversized non-breakable block, orphaned headings, or exceeding the requested `max_pages` budget.
-3. **Chart Legibility (HIGH/MEDIUM severity):** Crowded/overlapping x-axis labels, illegible tiny text, cut-off annotations, or poor contrast. (Flag these with `target: "chart"` and specify `chart_svg_path`!)
+3. **Chart Legibility (HIGH/MEDIUM severity):** Crowded/overlapping x-axis labels, illegible tiny text, cut-off annotations, or poor contrast. Check the attached chart close-ups, not just the page images. (Flag these with `target: "chart"` and specify `chart_svg_path`!)
 4. **Visual Rhythm & Polish (MEDIUM/LOW severity):** Monotonous walls of text, unbalanced two-column layouts, cramped vertical spacing, or weak visual hierarchy.
 
 Scoring guide:

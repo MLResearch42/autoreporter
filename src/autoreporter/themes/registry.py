@@ -37,6 +37,7 @@ class ThemeFonts(BaseModel):
 class ThemeLayout(BaseModel):
     page_margin_x: str = "0.78in"
     page_margin_y: str = "0.82in"
+    page_margin_right: str | None = None  # wider right margin (sidenotes); defaults to page_margin_x
     body_size: str = "9.8pt"
     leading: str = "0.68em"
     radius: str = "4pt"
@@ -94,7 +95,7 @@ class ThemeRegistry:
         spec = self.get(theme_id)
         return self.themes_root / spec.id
 
-    def stage_into(self, theme_id: str, workdir: Path) -> ThemeSpec:
+    def stage_into(self, theme_id: str, workdir: Path, page_size: str = "letter") -> ThemeSpec:
         """Copy base_components.typ, theme.typ, tokens.json, and ar_theme.py into workdir."""
         spec = self.get(theme_id)
         workdir.mkdir(parents=True, exist_ok=True)
@@ -109,7 +110,7 @@ class ThemeRegistry:
         from autoreporter.themes.mpl_bridge import render_chart_helper_module
 
         (workdir / "ar_theme.py").write_text(
-            render_chart_helper_module(spec),
+            render_chart_helper_module(spec, page_size),
             encoding="utf-8",
         )
         return spec

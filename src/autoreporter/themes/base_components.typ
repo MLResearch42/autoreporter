@@ -755,7 +755,9 @@
   let muted = _c(tokens, "ink_muted")
   let rad = _len(tokens.layout.radius)
 
-  (path, caption, source: none, width: 100%) => {
+  // width: auto draws the image at its natural size (generated charts are already sized to
+  // fit, so their text prints at its true point size) and only shrinks what is too wide.
+  (path, caption, source: none, width: auto) => {
     block(
       width: 100%,
       breakable: false,
@@ -769,7 +771,14 @@
         inset: 8pt,
         radius: rad,
       )[
-        #align(center, image(path, width: width))
+        #align(center, if width == auto {
+          layout(size => {
+            let img = image(path)
+            if measure(img).width > size.width { image(path, width: size.width) } else { img }
+          })
+        } else {
+          image(path, width: width)
+        })
       ]
       #v(4pt)
       #text(size: 8.4pt, weight: "semibold", fill: primary)[#caption]
