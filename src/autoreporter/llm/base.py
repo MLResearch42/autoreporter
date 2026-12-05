@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
 import re
 import ssl
 from abc import ABC, abstractmethod
@@ -37,6 +38,28 @@ def build_httpx_verify(ca_bundle: str | None, verify_ssl: bool) -> bool | ssl.SS
     return True
 
 
+# Claude's high-resolution vision tier (Claude 4.7 and later models). The API shrinks larger images
+# to these limits anyway, so sending more only adds bandwidth; older models shrink further themselves.
+MAX_IMAGE_EDGE_PX = 2576
+MAX_IMAGE_TOKENS = 4784  # one visual token per 28x28 px patch
+
+
+def image_tokens(width_px: int, height_px: int) -> int:
+    """Visual tokens Claude charges for an image of this pixel size."""
+    return math.ceil(width_px / 28) * math.ceil(height_px / 28)
+
+
+def fit_ppi(width_in: float, height_in: float) -> float:
+    """Highest render resolution at which an image of this printed size fits the vision limits."""
+    ppi = min(
+        MAX_IMAGE_EDGE_PX / max(width_in, height_in),
+        28 * math.sqrt(MAX_IMAGE_TOKENS / (width_in * height_in)),
+    )
+    while image_tokens(math.ceil(width_in * ppi), math.ceil(height_in * ppi)) > MAX_IMAGE_TOKENS:
+        ppi *= 0.99
+    return ppi
+
+
 @dataclass
 class ImageInput:
     """An image attached to a multimodal LLM message (serialized as base64)."""
@@ -45,17 +68,21 @@ class ImageInput:
     media_type: str = "image/png"
     label: str | None = None
 
-    def to_base64(self, max_edge: int = 1568) -> tuple[str, str]:
-        """Downscale if larger than `max_edge` px on longest side and return (b64, media_type)."""
+    def to_base64(
+        self, max_edge: int = MAX_IMAGE_EDGE_PX, max_tokens: int = MAX_IMAGE_TOKENS
+    ) -> tuple[str, str]:
+        """Downscale to fit `max_edge` px and `max_tokens` visual tokens; return (b64, media_type)."""
         raw = self.data
         media = self.media_type
         try:
             with Image.open(io.BytesIO(raw)) as img:
                 w, h = img.size
-                longest = max(w, h)
-                if longest > max_edge:
-                    scale = max_edge / float(longest)
+                scale = min(1.0, max_edge / max(w, h), math.sqrt(max_tokens / image_tokens(w, h)))
+                new_size = (max(1, round(w * scale)), max(1, round(h * scale)))
+                while image_tokens(*new_size) > max_tokens:
+                    scale *= 0.99
                     new_size = (max(1, round(w * scale)), max(1, round(h * scale)))
+                if new_size != (w, h):
                     resized = img.resize(new_size, Image.Resampling.LANCZOS)
                     buf = io.BytesIO()
                     resized.save(buf, format="PNG", optimize=True)

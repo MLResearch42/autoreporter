@@ -6,7 +6,7 @@
   tokens,
   header_style: "rule",
   heading_style: "editorial",
-  extra_right_margin: "2.35in",
+  extra_right_margin: tokens.layout.page_margin_right,
 )
 
 #let report_setup(

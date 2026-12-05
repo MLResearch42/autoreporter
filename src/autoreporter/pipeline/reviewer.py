@@ -7,9 +7,14 @@ from pathlib import Path
 
 from autoreporter.compiler.typst_runner import CompileResult, TypstCompileError, TypstCompiler
 from autoreporter.config import LLMConfig, QARoundResult
-from autoreporter.llm.base import ChatMessage, ImageInput, LLMClient, extract_code_block
+from autoreporter.llm.base import ChatMessage, ImageInput, LLMClient, extract_code_block, fit_ppi
 from autoreporter.pipeline.author import compile_with_self_healing
-from autoreporter.pipeline.charts import BuiltArtifacts, rebuild_chart_for_qa, resolve_chart_key
+from autoreporter.pipeline.charts import (
+    BuiltArtifacts,
+    rebuild_chart_for_qa,
+    resolve_chart_key,
+    svg_size_in,
+)
 from autoreporter.pipeline.prompts import AUTHOR_SYSTEM_PROMPT, VISUAL_REVIEWER_SYSTEM_PROMPT
 from autoreporter.pipeline.schemas import ReportPlan, VisualReview
 
@@ -40,6 +45,26 @@ def _select_pages_for_review(png_pages: list[bytes], max_images: int = 8) -> lis
             indices.add(idx)
     ordered = sorted(indices)[:max_images]
     return [(idx + 1, png_pages[idx]) for idx in ordered]
+
+
+# Above 20 images in one request the API applies a stricter per-image size limit.
+_MAX_REVIEW_IMAGES = 20
+
+
+def _chart_previews(
+    compiler: TypstCompiler, artifacts: BuiltArtifacts, workdir: Path, limit: int
+) -> dict[str, bytes]:
+    """Render each generated chart alone, at the highest resolution the vision model accepts."""
+    previews: dict[str, bytes] = {}
+    for svg in artifacts.chart_paths[: max(0, limit)]:
+        try:
+            rel = svg.relative_to(workdir).as_posix()
+            size = svg_size_in(svg)
+            ppi = fit_ppi(*size) if size else 150.0
+            previews[rel] = compiler.render_image_png(rel, workdir, ppi)
+        except Exception:  # a close-up is an extra; never fail the QA round over one
+            continue
+    return previews
 
 
 def _patch_rejection_reason(original: str, patched: str, truncated: bool = False) -> str | None:
@@ -103,6 +128,11 @@ def run_visual_qa_loop(
             ImageInput(data=png_bytes, media_type="image/png", label=f"Page {page_num} of {current_compile.page_count}")
             for page_num, png_bytes in selected
         ]
+        chart_previews = _chart_previews(compiler, artifacts, workdir, _MAX_REVIEW_IMAGES - len(images))
+        images += [
+            ImageInput(data=png, label=f"Close-up of chart `{rel}` (rendered alone at high resolution)")
+            for rel, png in chart_previews.items()
+        ]
 
         budget_note = (
             f"Hard page budget: <= {max_pages} pages (currently {current_compile.page_count} pages)."
@@ -117,6 +147,13 @@ def run_visual_qa_loop(
             f"Theme: {plan.chosen_theme}\n\n"
             f"Current `report.typ`:\n```typst\n{current_code}\n```\n\n"
             "Inspect all attached rendered page images carefully and return your structured VisualReview JSON."
+            + (
+                "\nAfter the pages come close-ups of each generated chart. Use them to check chart text "
+                "for overlaps, clipping and legibility; for a chart problem set `target` to \"chart\" "
+                "and `chart_svg_path` to the chart's path."
+                if chart_previews
+                else ""
+            )
         )
 
         try:
@@ -179,6 +216,12 @@ def run_visual_qa_loop(
                     fix_instruction="\n".join(fix_lines),
                     artifacts=artifacts,
                     workdir=workdir,
+                    # Only when the main model is the one that reads images.
+                    chart_png=(
+                        chart_previews.get(chart_rel)
+                        if llm_config.resolved_vision_model() == llm_config.model
+                        else None
+                    ),
                 )
             except Exception as exc:  # never lose an already-valid PDF to a QA side quest
                 ok = False

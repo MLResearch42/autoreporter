@@ -6,6 +6,7 @@ import csv
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -13,7 +14,7 @@ from pathlib import Path
 
 from autoreporter.config import LLMConfig
 from autoreporter.ingest.models import DataBundle
-from autoreporter.llm.base import ChatMessage, LLMClient, extract_code_block
+from autoreporter.llm.base import ChatMessage, ImageInput, LLMClient, extract_code_block
 from autoreporter.pipeline.prompts import CHART_BUILDER_SYSTEM_PROMPT
 from autoreporter.pipeline.schemas import ArtifactScriptBatch, ReportPlan
 from autoreporter.themes.registry import ThemeSpec
@@ -34,7 +35,7 @@ class BuiltArtifacts:
             lines.append("### Generated Vector Charts (ready for `#figure_block`)")
             for p in self.chart_paths:
                 rel = p.relative_to(workdir).as_posix()
-                lines.append(f"- `{rel}`")
+                lines.append(f"- `{rel}`{_chart_width_note(p)}")
         else:
             lines.append("### Generated Vector Charts\n(None)")
 
@@ -134,8 +135,34 @@ def _safe_script_name(raw_name: str, used: set[str]) -> str:
     return name
 
 
-def _script_env() -> dict[str, str]:
+_SVG_SIZE_RE = re.compile(r'<svg\b[^>]*?\swidth="([\d.]+)pt"[^>]*?\sheight="([\d.]+)pt"', re.S)
+
+
+def svg_size_in(svg: Path) -> tuple[float, float] | None:
+    """Printed (width, height) in inches of a Matplotlib SVG, or None if it does not say."""
+    try:
+        m = _SVG_SIZE_RE.search(svg.read_text(encoding="utf-8", errors="replace")[:4000])
+    except OSError:
+        return None
+    return (float(m.group(1)) / 72, float(m.group(2)) / 72) if m else None
+
+
+def _chart_width_note(svg: Path) -> str:
+    """Tell the author which slot a generated chart was drawn for (from save_svg's metadata)."""
+    try:
+        head = svg.read_text(encoding="utf-8", errors="replace")[:4000]
+    except OSError:
+        return ""
+    if "autoreporter-width:half" in head:
+        return " (half width: place inside `#two_col(...)`)"
+    if "autoreporter-width:full" in head:
+        return " (full width: do not place inside `#two_col(...)`)"
+    return ""
+
+
+def _script_env(strict_layout: bool = True) -> dict[str, str]:
     env = dict(os.environ)
+    env["AR_LAYOUT_STRICT"] = "1" if strict_layout else "0"
     # Headless, deterministic, UTF-8 subprocess: never pop GUI windows from `plt.show()`, never
     # crash printing non-ASCII labels on Windows/C locales, and keep the workdir free of caches.
     env["MPLBACKEND"] = "Agg"
@@ -145,7 +172,9 @@ def _script_env() -> dict[str, str]:
     return env
 
 
-def _run_python_script(script_path: Path, workdir: Path, timeout: int = 45) -> tuple[bool, str]:
+def _run_python_script(
+    script_path: Path, workdir: Path, timeout: int = 45, strict_layout: bool = True
+) -> tuple[bool, str]:
     """Execute a generated chart/table script inside `workdir`."""
     try:
         proc = subprocess.run(
@@ -156,7 +185,7 @@ def _run_python_script(script_path: Path, workdir: Path, timeout: int = 45) -> t
             encoding="utf-8",
             errors="replace",
             timeout=timeout,
-            env=_script_env(),
+            env=_script_env(strict_layout),
         )
     except subprocess.TimeoutExpired:
         return False, f"Script {script_path.name} timed out after {timeout}s."
@@ -284,8 +313,13 @@ def build_charts_and_tables(
         for attempt in range(max_script_retries + 1):
             script_path.write_text(code, encoding="utf-8")
             _remove_outputs(workdir, expected)
-            ok, msg = _run_python_script(script_path, workdir)
+            # Last attempt: keep a chart with minor layout problems rather than lose it entirely.
+            ok, msg = _run_python_script(
+                script_path, workdir, strict_layout=attempt < max_script_retries
+            )
             if ok:
+                if "WARNING: Chart layout problems" in msg:
+                    result.warnings.append(f"{fname}: {msg[-600:]}")
                 missing = _verify_expected_outputs(workdir, expected)
                 if not missing:
                     success = True
@@ -360,8 +394,11 @@ def rebuild_chart_for_qa(
     artifacts: BuiltArtifacts,
     workdir: Path,
     max_retries: int = 2,
+    chart_png: bytes | None = None,
 ) -> bool:
     """Patch and re-run a specific chart's Python script based on Visual QA feedback.
+
+    `chart_png`, if given, shows the fixing model the chart as it currently looks.
 
     On failure, the original script and every artifact it produces are restored byte-for-byte, so a
     botched rebuild can never leave a missing/broken SVG that breaks later recompiles.
@@ -404,8 +441,14 @@ def rebuild_chart_for_qa(
                         text=(
                             f"Visual QA flagged an issue in `{chart_rel_path}`:\n{fix_instruction}\n\n"
                             f"Existing script (`{script_path.name}`):\n```python\n{current_code}\n```\n\n"
-                            "Apply the visual fix cleanly while preserving all real data values. "
+                            + ("The attached image is the chart as it currently looks.\n\n" if chart_png else "")
+                            + "Apply the visual fix cleanly while preserving all real data values. "
                             "Return ONLY the updated complete Python script inside ```python ... ```."
+                        ),
+                        images=(
+                            [ImageInput(data=chart_png, label=f"Current {chart_rel_path}")]
+                            if chart_png
+                            else []
                         ),
                     ),
                 ],
