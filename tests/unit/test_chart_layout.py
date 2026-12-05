@@ -98,6 +98,71 @@ def test_clean_charts_pass_the_check(wd: Path):
     assert res.returncode == 0, res.stderr
 
 
+def test_save_svg_handles_colorbars_and_manual_layout_fallback(wd: Path):
+    res = _run_chart(
+        wd,
+        "import numpy as np\n"
+        "fig, ax = plt.subplots(figsize=(6, 4))\n"
+        "im = ax.imshow(np.arange(16).reshape(4, 4))\n"
+        "fig.colorbar(im, ax=ax, label='Score')\n"
+        "ax.set_title('Heatmap')\n"
+        "ar_theme.save_svg(fig, 'charts/hm.svg')\n"
+        # Explicit layout=None + colorbar: retroactive constrained layout raises, must fall back cleanly.
+        "fig, ax = plt.subplots(figsize=(6, 4), layout=None)\n"
+        "sc = ax.scatter([1, 2, 3, 4], [1, 4, 2, 3], c=[10, 20, 30, 40])\n"
+        "fig.colorbar(sc, ax=ax, label='Value')\n"
+        "ar_theme.save_svg(fig, 'charts/sc.svg')\n",
+    )
+    assert res.returncode == 0, res.stderr
+    assert (wd / "charts/hm.svg").is_file()
+    assert (wd / "charts/sc.svg").is_file()
+
+
+def test_check_layout_ignores_hidden_and_handles_child_axes(wd: Path):
+    res = _run_chart(
+        wd,
+        "fig, (ax1, ax2) = plt.subplots(1, 2)\n"
+        "ax1.plot([1, 2], [1, 2])\n"
+        "ax2.text(0.5, 0.5, 'Hidden tiny', fontsize=4)\n"
+        "ax2.set_visible(False)\n"
+        "ar_theme.save_svg(fig, 'charts/hidden_ax.svg')\n"
+        "fig, ax = plt.subplots()\n"
+        "ax.plot([1, 2, 3], [1, 4, 9])\n"
+        "axins = ax.inset_axes([0.5, 0.5, 0.4, 0.4])\n"
+        "axins.plot([1, 2], [1, 2])\n"
+        "ar_theme.save_svg(fig, 'charts/inset.svg')\n"
+        "fig, ax = plt.subplots()\n"
+        "ax.plot([1, 2, 3], [1, 4, 9])\n"
+        "ax.secondary_xaxis('top')\n"
+        "ar_theme.save_svg(fig, 'charts/secondary.svg')\n",
+    )
+    assert res.returncode == 0, res.stderr
+
+
+def test_rotated_tick_check_uses_tick_anchors_and_catches_crowding(wd: Path):
+    # Well-spaced labels with mixed lengths + ha="right" and an unrotated first label should pass.
+    res = _run_chart(
+        wd,
+        "fig, ax = plt.subplots()\n"
+        "ax.bar(['US', 'United Kingdom & Northern Ireland', 'DE', 'FR', 'JP'], [1, 2, 3, 4, 5])\n"
+        "plt.setp(ax.get_xticklabels(), rotation=30, ha='right')\n"
+        "ax.get_xticklabels()[0].set_rotation(0)\n"
+        "ar_theme.save_svg(fig, 'charts/rot_ok.svg')\n",
+    )
+    assert res.returncode == 0, res.stderr
+
+    # Tightly packed rotated bars should still be rejected.
+    res = _run_chart(
+        wd,
+        "fig, ax = plt.subplots()\n"
+        "ax.bar([f'C{i}' for i in range(40)], range(40))\n"
+        "plt.setp(ax.get_xticklabels(), rotation=30, ha='right')\n"
+        "ar_theme.save_svg(fig, 'charts/rot_bad.svg')\n",
+    )
+    assert res.returncode != 0
+    assert "rotated x tick labels overlap" in res.stderr
+
+
 def test_figure_block_embeds_chart_at_natural_size(wd: Path):
     res = _run_chart(
         wd, f"fig, ax = plt.subplots()\nax.barh({CATS}, range(6))\nar_theme.save_svg(fig, 'charts/a.svg')\n"

@@ -161,6 +161,7 @@ def apply() -> None:
     f = TOKENS["fonts"]
     plt.rcParams.update({{
         "figure.figsize": (FULL_WIDTH_IN, round(FULL_WIDTH_IN * 0.45, 2)),
+        "figure.constrained_layout.use": True,
         "figure.facecolor": BG,
         "axes.facecolor": BG,
         "savefig.facecolor": BG,
@@ -199,12 +200,30 @@ def apply() -> None:
     }})
 
 
+def _iter_axes(fig) -> list:
+    """Return (ax, effectively_visible) for every axes in `fig`, including child axes."""
+    seen: set[int] = set()
+    out = []
+    queue = [(ax, ax.get_visible()) for ax in fig.axes]
+    while queue:
+        ax, vis = queue.pop(0)
+        if id(ax) in seen:
+            continue
+        seen.add(id(ax))
+        out.append((ax, vis))
+        for child in getattr(ax, "child_axes", ()):
+            queue.append((child, vis and child.get_visible()))
+    return out
+
+
 def _tick_labels(axis) -> list:
     """Visible tick labels that are actually drawn (ticks inside the axis view limits)."""
     lo, hi = sorted(axis.get_view_interval())
     tol = (hi - lo) * 1e-6 + 1e-12
     labels = []
     for tick in axis.get_major_ticks() + axis.get_minor_ticks():
+        if not tick.get_visible():
+            continue
         loc = tick.get_loc()
         if loc is None or not (lo - tol <= loc <= hi + tol):
             continue
@@ -225,21 +244,35 @@ def check_layout(fig) -> list[str]:
     problems: list[str] = []
 
     tick_ids = set()
+    hidden_ids = set()
     rotated_x_groups = []
     groups = []
-    for ax in fig.axes:
+    for ax, ax_vis in _iter_axes(fig):
         for axis, name in ((ax.xaxis, "x"), (ax.yaxis, "y")):
             for tick in axis.get_major_ticks() + axis.get_minor_ticks():
                 tick_ids.update((id(tick.label1), id(tick.label2)))
+            if not ax_vis or not axis.get_visible():
+                hidden_ids.update(id(t) for t in axis.findobj(Text))
+                continue
             labels = _tick_labels(axis)
             if name == "x" and any(t.get_rotation() % 90 for t in labels):
                 rotated_x_groups.append(labels)
             else:
                 groups.append(labels)
+        if not ax_vis:
+            hidden_ids.update(id(t) for t in ax.findobj(Text))
+            continue
+        leg = ax.get_legend()
+        if leg is not None and not leg.get_visible():
+            hidden_ids.update(id(t) for t in leg.findobj(Text))
+
+    for leg in fig.legends:
+        if not leg.get_visible():
+            hidden_ids.update(id(t) for t in leg.findobj(Text))
 
     texts = [
         t for t in fig.findobj(Text)
-        if id(t) not in tick_ids and t.get_visible() and t.get_text().strip()
+        if id(t) not in tick_ids and id(t) not in hidden_ids and t.get_visible() and t.get_text().strip()
     ]
     texts += [t for g in groups for t in g]
 
@@ -258,14 +291,15 @@ def check_layout(fig) -> list[str]:
             f"the printed minimum is {{MIN_FONT_PT}}pt"
         )
 
-    # Rotated labels have loose axis-aligned boxes, so check the gap between neighbours instead.
+    # Rotated labels have loose axis-aligned boxes, so check the gap between tick anchors instead.
     for labels in rotated_x_groups:
-        anchors = sorted((t.get_window_extent().x0 + t.get_window_extent().x1) / 2 for t in labels)
-        if len(anchors) < 2:
+        rotated = [t for t in labels if t.get_rotation() % 90]
+        if len(rotated) < 2:
             continue
-        angle = math.radians(labels[0].get_rotation() % 180)
-        gap = min(b - a for a, b in zip(anchors, anchors[1:])) * abs(math.sin(angle))
-        need = labels[0].get_fontsize() * px_per_pt * 1.05
+        anchors = sorted(t.get_transform().transform(t.get_position())[0] for t in rotated)
+        sin_angle = min(abs(math.sin(math.radians(t.get_rotation()))) for t in rotated)
+        gap = min(b - a for a, b in zip(anchors, anchors[1:])) * sin_angle
+        need = max(t.get_fontsize() for t in rotated) * px_per_pt * 1.05
         if gap < need:
             problems.append(
                 "rotated x tick labels overlap each other; use horizontal bars (barh) for long "
@@ -294,7 +328,18 @@ def save_svg(fig, path: str, width: str = "full") -> None:
     target_w = HALF_WIDTH_IN if width == "half" else FULL_WIDTH_IN
     w, h = fig.get_size_inches()
     fig.set_size_inches(target_w, min(max(h * target_w / w, 1.8), 8.0))
-    fig.set_layout_engine("constrained")
+    prev_engine = fig.get_layout_engine()
+    if type(prev_engine).__name__ != "ConstrainedLayoutEngine":
+        try:
+            fig.set_layout_engine("constrained")
+            fig.canvas.draw()
+        except Exception:
+            fig.set_layout_engine(prev_engine)
+            if prev_engine is None:
+                try:
+                    fig.tight_layout()
+                except Exception:
+                    pass
     problems = check_layout(fig)
     if problems:
         msg = f"Chart layout problems in {{path}}:\\n- " + "\\n- ".join(problems[:10])
